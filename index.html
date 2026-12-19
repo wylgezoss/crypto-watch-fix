@@ -1,6 +1,55 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+<script>
+(function(){
+  if(window.okxBridge && !window.__okxWrapped){
+    window.__okxWrapped = true;
+    var origFetch = window.fetch.bind(window);
+    var pending = {}, cbSeq = 0;
+    window.__okxCb = function(id, resultJson){
+      var p = pending[id];
+      if(!p){ return; }
+      delete pending[id];
+      try{
+        var r = JSON.parse(resultJson);
+        if(r && r.ok){
+          p.resolve(new Response(r.body, {status: r.status, headers: {'content-type': 'application/json'}}));
+        } else {
+          p.reject(new Error((r && r.error) || 'network error'));
+        }
+      } catch(e){ p.reject(e); }
+    };
+    window.fetch = function(input, init){
+      var url = (typeof input === 'string') ? input : (input && input.url);
+      if(typeof url === 'string' && (url.indexOf('okx.com') !== -1 || url.indexOf('oklink.com') !== -1)){
+        var method = (init && init.method) || 'GET';
+        var body = (init && init.body) ? String(init.body) : '';
+        var headers = {};
+        if (init && init.headers) {
+          try {
+            if (typeof init.headers.forEach === 'function') {
+              init.headers.forEach(function(v, k){ headers[k] = v; });
+            } else if (typeof init.headers === 'object') {
+              for (var k in init.headers) { if (Object.prototype.hasOwnProperty.call(init.headers, k)) headers[k] = init.headers[k]; }
+            }
+          } catch(e) {}
+        }
+        var headersJson = JSON.stringify(headers);
+        return new Promise(function(resolve, reject){
+          var id = 'cb' + (++cbSeq);
+          pending[id] = {resolve: resolve, reject: reject};
+          try{ window.okxBridge.fetch(url, method, body, headersJson, id); }
+          catch(e){ delete pending[id]; reject(e); }
+        });
+      }
+      return origFetch(input, init);
+    };
+  }
+})();
+
+</script>
+
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>合约看盘</title>
 <style>
@@ -181,10 +230,10 @@ const API='https://api.hyperliquid.xyz/info';
 async function post(body){const r=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return await r.json()}
 function hlDp(szd,last){const a=Math.abs(Number(last))||0,ip=a>=1?Math.floor(a).toString().length:0,m=Math.max(0,6-(Number(szd)||0));return a>=1?Math.max(0,Math.min(m,5-ip)):m}
 const OKBAR={'1m':'1m','3m':'3m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','2h':'2H','4h':'4H','12h':'12H','1d':'1D','1w':'1W'};
-const OKH=['https://www.okx.com','https://openapi.okx.com'];let okhI=0,okxCool=0;try{okhI=parseInt(localStorage.getItem('okx_host_v2'))||0;if(okhI<0||okhI>=OKH.length)okhI=0}catch(e){}
+const OKH=['https://www.okx.com','https://openapi.okx.com'];let okhI=0,okxCool=0,okx429N=0;try{okhI=parseInt(localStorage.getItem('okx_host_v2'))||0;if(okhI<0||okhI>=OKH.length)okhI=0}catch(e){}
 const LOGS=[];function logAdd(m){const d=new Date(),p=n=>String(n).padStart(2,'0');LOGS.push(p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+' '+m);if(LOGS.length>300)LOGS.shift()}
 window.addEventListener('error',e=>logAdd('JS错误 '+(e.message||'')));window.addEventListener('unhandledrejection',e=>logAdd('未处理异常 '+((e.reason&&e.reason.message)||e.reason)));
-async function okHost(path,opt,ms,noFb){const errs=[];const n=noFb?1:OKH.length;if(!noFb&&Date.now()<okxCool){throw new Error('OKX 被限流，冷却中')}for(let k=0;k<n;k++){const i=(okhI+k)%OKH.length,ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),ms),hn=OKH[i].slice(8);try{const r=await fetch(OKH[i]+path,Object.assign({},opt,{signal:ctl.signal}));if(r.status===429){okxCool=Date.now()+30000;errs.push(hn+' HTTP 429 限流');logAdd(hn+' HTTP 429 限流，冷却 30 秒 '+path.slice(0,60));break}if(!/json/i.test(r.headers.get('content-type')||'')){errs.push(hn+' 返回网页（HTTP '+r.status+'）');logAdd(hn+' 返回网页 HTTP '+r.status+' '+path.slice(0,60));continue}if(i!==okhI){okhI=i;logAdd('接口切换为 '+hn);try{localStorage.setItem('okx_host_v2',String(i))}catch(e){}}return r}catch(e){errs.push(hn+(e&&e.name==='AbortError'?' 超时':' 连不上'));logAdd(hn+(e&&e.name==='AbortError'?' 超时 ':' 连不上 ')+path.slice(0,60))}finally{clearTimeout(tm)}}throw new Error(errs.join('；'))}
+async function okHost(path,opt,ms,noFb){const errs=[];const n=noFb?1:OKH.length;if(!noFb&&Date.now()<okxCool){throw new Error('OKX 被限流，冷却中')}for(let k=0;k<n;k++){const i=(okhI+k)%OKH.length,ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),ms),hn=OKH[i].slice(8);try{const r=await fetch(OKH[i]+path,Object.assign({},opt,{signal:ctl.signal}));if(r.status===429){okx429N++;const cd=Math.min(30000*Math.pow(2,okx429N-1),480000);okxCool=Date.now()+cd;errs.push(hn+' HTTP 429 限流');logAdd(hn+' HTTP 429 限流，冷却 '+Math.round(cd/1000)+' 秒 '+path.slice(0,60));break}if(!/json/i.test(r.headers.get('content-type')||'')){errs.push(hn+' 返回网页（HTTP '+r.status+'）');logAdd(hn+' 返回网页 HTTP '+r.status+' '+path.slice(0,60));continue}if(i!==okhI){okhI=i;logAdd('接口切换为 '+hn);try{localStorage.setItem('okx_host_v2',String(i))}catch(e){}}okx429N=0;return r}catch(e){errs.push(hn+(e&&e.name==='AbortError'?' 超时':' 连不上'));logAdd(hn+(e&&e.name==='AbortError'?' 超时 ':' 连不上 ')+path.slice(0,60))}finally{clearTimeout(tm)}}throw new Error(errs.join('；'))}
 async function okget(path,retry){try{const r=await okHost(path,{cache:'no-store'},12000);const j=await r.json();if(j.code==='50011'&&!retry){await new Promise(x=>setTimeout(x,900));return okget(path,1)}if(j.code!=='0')throw Error('OKX '+j.code+' '+(j.msg||''));return j.data}catch(e){throw e}}
 let OKTICK=new Map(),okTickAt=0;async function okLoadTick(){if(OKTICK.size&&Date.now()-okTickAt<3600000)return;try{const d=await okget('/api/v5/public/instruments?instType=SWAP'),m=new Map();d.forEach(x=>{const t=String(x.tickSz||'');m.set(x.instId,(t.split('.')[1]||'').length)});OKTICK=m;okTickAt=Date.now()}catch(e){}}
 async function loadTickers_hl(){try{const data=await post({type:'metaAndAssetCtxs'});const meta=data[0],ctxs=data[1];const old=state.tmap||new Map(),out=[];(meta.universe||[]).forEach((u,i)=>{if(u.isDelisted)return;const c=ctxs[i]||{},prev=Number(c.prevDayPx);let last=Number(c.midPx||c.markPx||c.oraclePx);const o=old.get(u.name);if(o&&o.wsAt&&Date.now()-o.wsAt<15000)last=o.last;if(!Number.isFinite(last)||last<=0)return;const p0=(Number.isFinite(prev)&&prev>0)?prev:last;out.push({instId:u.name,display:u.name+'-PERP',base:u.name,sz:hlDp(u.szDecimals,last),last,open24h:p0,change24h:(last/p0-1)*100,wsAt:o?o.wsAt:0,ctx:c})});if(!out.length)throw Error('Hyperliquid 未返回可用合约行情');state.tickers=out;state.tmap=new Map(out.map(t=>[t.instId,t]));if(!state.tmap.has(state.selected))state.selected=state.tmap.has('BTC')?'BTC':out[0].instId;renderCoins();updateQuote();setStatus(true,(priceSocket&&priceSocket.readyState===1)?'实时行情已连接':'Hyperliquid 行情已连接')}catch(e){setStatus(false,'行情连接失败');if(!state.tickers.length)$('coins').innerHTML='<div class="loading error">无法连接 Hyperliquid 公开行情接口。请检查当前网络是否可以访问 api.hyperliquid.xyz。<br><br>'+e.message+'</div>'}}
@@ -208,8 +257,8 @@ async function loadCandles_ok(silent){const id=++candleReq;try{const bar=state.b
  const apply=sil=>{const next=[...rows.values()].filter(x=>[x.time,x.o,x.h,x.l,x.c].every(Number.isFinite)).sort((a,b)=>a.time-b.time).slice(-2000);const oldLen=state.candles.length,oldEnd=state.viewEnd,oldTb=oldLen?endToTime(oldEnd,state.candles,bar):null;state.candles=next;if(next.length&&(!sil||!Number.isFinite(state.lastTrade)))state.lastTrade=next[next.length-1].c;if(!sil||!oldLen){state.viewEnd=next.length;state.followLatest=true;state.viewCount=Math.min(state.viewCount||150,Math.max(20,next.length))}else if(oldEnd>=oldLen-.5&&oldEnd<=oldLen+.5){state.viewEnd=next.length}else if(oldTb!==null){state.viewEnd=timeToEnd(oldTb,next,bar)}if(!sil&&typeof keepV!=='undefined'&&keepV&&next.length){const k=keepV;keepV=null;state.viewCount=k.count;state.viewEnd=next.length+k.off;state.followLatest=k.follow}drawChart();updateQuote();$('chartInfo').style.display='none'};
  const first=await okget('/api/v5/market/candles?instId='+inst+'&bar='+ob+'&limit=300');if(id!==candleReq)return;first.forEach(x=>rows.set(Number(x[0]),conv(x)));window.__emaWait=!had&&first.length>=300;apply(had);
  if(had||first.length<300){window.__emaWait=false;return}
- const oldest=Math.min(...first.map(x=>Number(x[0]))),offs=[];for(let k=0;k<14;k++)offs.push(oldest-k*100*ms);let any=false;
- for(let i=0;i<offs.length;i+=4){const res=await Promise.all(offs.slice(i,i+4).map(a=>okget('/api/v5/market/history-candles?instId='+inst+'&bar='+ob+'&after='+a+'&limit=100').catch(()=>[])));if(id!==candleReq)return;let n=0;res.forEach(d=>d.forEach(x=>{rows.set(Number(x[0]),conv(x));n++}));if(!n)break;any=true}
+ const oldest=Math.min(...first.map(x=>Number(x[0]))),offs=[];for(let k=0;k<8;k++)offs.push(oldest-k*100*ms);let any=false;
+ for(let i=0;i<offs.length;i+=2){const res=await Promise.all(offs.slice(i,i+2).map(a=>okget('/api/v5/market/history-candles?instId='+inst+'&bar='+ob+'&after='+a+'&limit=100').catch(()=>[])));if(id!==candleReq)return;let n=0;res.forEach(d=>d.forEach(x=>{rows.set(Number(x[0]),conv(x));n++}));if(!n)break;any=true;await new Promise(x=>setTimeout(x,400))}
  while((state.dragging||state.pinchActive||state.pinchDist)&&id===candleReq)await new Promise(r=>setTimeout(r,150));if(id!==candleReq)return;
  window.__emaWait=false;if(any)apply(true);else drawChart()}catch(e){if(id!==candleReq)return;{const ci=$('chartInfo');ci.textContent='K线加载失败：'+e.message;ci.style.display='block'}drawChart()}}
 async function loadCandles_bn(silent){const id=++candleReq;try{const sym=pairOf(state.selected),bar=state.bar,rows=new Map();const data=await bget('/fapi/v1/klines?symbol='+sym+'&interval='+bar+'&limit=1000');if(id!==candleReq)return;if(Array.isArray(data))data.forEach(x=>rows.set(Number(x[0]),x));const next=[...rows.values()].map(x=>({time:Number(x[0]),o:Number(x[1]),h:Number(x[2]),l:Number(x[3]),c:Number(x[4]),v:Number(x[5]||0)})).filter(x=>[x.time,x.o,x.h,x.l,x.c].every(Number.isFinite)).sort((a,b)=>a.time-b.time).slice(-1000);const oldLen=state.candles.length,oldEnd=state.viewEnd,oldTb=oldLen?endToTime(oldEnd,state.candles,bar):null;state.candles=next;if(next.length&&(!silent||!Number.isFinite(state.lastTrade)))state.lastTrade=next[next.length-1].c;if(!silent||!oldLen){state.viewEnd=next.length;state.followLatest=true;state.viewCount=Math.min(state.viewCount||150,Math.max(20,next.length))}else if(oldEnd>=oldLen-.5&&oldEnd<=oldLen+.5){state.viewEnd=next.length}else if(oldTb!==null){state.viewEnd=timeToEnd(oldTb,next,bar)}drawChart();updateQuote();$('chartInfo').style.display='none'}catch(e){if(id!==candleReq)return;{const ci=$('chartInfo');ci.textContent='K线加载失败：'+e.message;ci.style.display='block'}drawChart()}}
